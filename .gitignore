@@ -1,0 +1,5 @@
+gateway
+gateway.exe
+.env
+.env.local
+*.log
