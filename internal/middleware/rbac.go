@@ -1,6 +1,9 @@
 package middleware
 
-import "net/http"
+import (
+	"encoding/json"
+	"net/http"
+)
 
 var roleRank = map[string]int{
 	"viewer": 1,
@@ -10,7 +13,12 @@ var roleRank = map[string]int{
 }
 
 func HasMinRole(actualRole, requiredRole string) bool {
-	return roleRank[actualRole] >= roleRank[requiredRole]
+	act, okAct := roleRank[actualRole]
+	req, okReq := roleRank[requiredRole]
+	if !okAct || !okReq {
+		return false
+	}
+	return act >= req
 }
 
 func RequireRole(minRole string, next http.HandlerFunc) http.HandlerFunc {
@@ -19,7 +27,9 @@ func RequireRole(minRole string, next http.HandlerFunc) http.HandlerFunc {
 		if tc == nil || !HasMinRole(tc.Role, minRole) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"insufficient workspace role; requires ` + minRole + `"}`))
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "insufficient workspace role; requires " + minRole,
+			})
 			return
 		}
 		next(w, r)

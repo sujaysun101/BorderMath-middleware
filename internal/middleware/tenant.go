@@ -2,8 +2,10 @@ package middleware
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sync"
 	"time"
 
@@ -18,6 +20,8 @@ const (
 	principalKey ctxKey = "principal"
 	tenantCtxKey ctxKey = "tenant_ctx"
 )
+
+var safeIdentifierRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
 type TenantContext struct {
 	UserID   string
@@ -64,6 +68,12 @@ func GetTenantContext(ctx context.Context) *TenantContext {
 	return tc
 }
 
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
 type bootstrapResponse struct {
 	User struct {
 		ID          string `json:"id"`
@@ -89,9 +99,7 @@ func (m *AuthTenantMiddleware) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, err := m.verifier.VerifyBearer(r.Header.Get("Authorization"))
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"error":"unauthorized: %s"}`, err.Error())))
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized: "+err.Error())
 			return
 		}
 
@@ -111,9 +119,7 @@ func (m *AuthTenantMiddleware) RequireAuth(next http.Handler) http.Handler {
 				&boot,
 			)
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusBadGateway)
-				_, _ = w.Write([]byte(`{"error":"failed to resolve user profile"}`))
+				writeJSONError(w, http.StatusBadGateway, "failed to resolve user profile")
 				return
 			}
 			p.UserID = boot.User.ID
@@ -129,23 +135,23 @@ func (m *AuthTenantMiddleware) RequireTenant(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := GetPrincipal(r.Context())
 		if p == nil {
-			http.Error(w, `{"error":"unauthenticated"}`, http.StatusUnauthorized)
+			writeJSONError(w, http.StatusUnauthorized, "unauthenticated")
 			return
 		}
 
 		tenantID := r.Header.Get("X-Tenant-ID")
 		if tenantID == "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"missing X-Tenant-ID header"}`))
+			writeJSONError(w, http.StatusBadRequest, "missing X-Tenant-ID header")
+			return
+		}
+		if !safeIdentifierRe.MatchString(tenantID) || !safeIdentifierRe.MatchString(p.UserID) {
+			writeJSONError(w, http.StatusBadRequest, "invalid tenant or user identifier")
 			return
 		}
 
 		role, err := m.resolveRole(tenantID, p.UserID)
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":"user does not belong to requested tenant"}`))
+			writeJSONError(w, http.StatusForbidden, "user does not belong to requested tenant")
 			return
 		}
 
@@ -170,8 +176,8 @@ func (m *AuthTenantMiddleware) resolveRole(tenantID, userID string) (string, err
 	m.mu.RUnlock()
 
 	var resp membershipResponse
-	url := fmt.Sprintf("%s/internal/tenants/%s/membership/%s", m.cfg.DataServiceURL, tenantID, userID)
-	_, err := m.client.DoJSON(http.MethodGet, url, proxy.ServiceIdentity{UserID: userID, TenantID: tenantID}, nil, &resp)
+	endpoint := m.cfg.DataServiceURL + "/internal/tenants/" + url.PathEscape(tenantID) + "/membership/" + url.PathEscape(userID)
+	_, err := m.client.DoJSON(http.MethodGet, endpoint, proxy.ServiceIdentity{UserID: userID, TenantID: tenantID}, nil, &resp)
 	if err != nil {
 		return "", err
 	}
