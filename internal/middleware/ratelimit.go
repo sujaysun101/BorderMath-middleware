@@ -94,8 +94,14 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := clientKey(r)
 		allowed, remaining := rl.Allow(key)
+		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(int(rl.capacity)))
 		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 		if !allowed {
+			retryAfter := 1
+			if rl.ratePerS > 0 {
+				retryAfter = int(1.0/rl.ratePerS) + 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"error":"rate limit exceeded"}`))
