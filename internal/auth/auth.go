@@ -103,7 +103,11 @@ func (v *Verifier) verifyDevToken(raw string) (*Principal, error) {
 			return nil, errors.New("unexpected signing method")
 		}
 		return []byte(v.cfg.DevJWTSecret), nil
-	}, jwt.WithValidMethods([]string{"HS256"}))
+	},
+		jwt.WithValidMethods([]string{"HS256"}),
+		jwt.WithIssuer("bordermath-dev-auth"),
+		jwt.WithAudience("bordermath-api"),
+	)
 	if err != nil || !token.Valid {
 		return nil, fmt.Errorf("invalid dev token: %w", err)
 	}
@@ -164,6 +168,15 @@ func (v *Verifier) verifyAzureEntraToken(raw string) (*Principal, error) {
 		oid, _ = claims["sub"].(string)
 	}
 	tid, _ := claims["tid"].(string)
+	iss, _ := claims["iss"].(string)
+	if v.cfg.AzureTenantID != "" && v.cfg.AzureTenantID != "common" {
+		expectedIss := fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", v.cfg.AzureTenantID)
+		if tid != v.cfg.AzureTenantID || iss != expectedIss {
+			return nil, errors.New("entra token tenant/issuer mismatch")
+		}
+	} else if !strings.HasPrefix(iss, "https://login.microsoftonline.com/") || !strings.HasSuffix(iss, "/v2.0") {
+		return nil, errors.New("entra token issuer mismatch")
+	}
 	email := firstNonEmpty(
 		stringClaim(claims, "preferred_username"),
 		stringClaim(claims, "email"),
@@ -210,11 +223,15 @@ func (v *Verifier) refreshAzureJWKS() error {
 		tenant = "common"
 	}
 	jwksURL := fmt.Sprintf("https://login.microsoftonline.com/%s/discovery/v2.0/keys", tenant)
-	resp, err := http.Get(jwksURL)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(jwksURL)
 	if err != nil {
 		return fmt.Errorf("failed to fetch Entra ID JWKS: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Entra ID JWKS endpoint returned HTTP %d", resp.StatusCode)
+	}
 
 	var payload jwksResponse
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {

@@ -25,13 +25,28 @@ type Client struct {
 	internalSecret string
 }
 
+const DefaultTimeout = 25 * time.Second
+
 func NewClient(internalSecret string) *Client {
+	return NewClientWithTimeout(internalSecret, DefaultTimeout)
+}
+
+func NewClientWithTimeout(internalSecret string, timeout time.Duration) *Client {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
 	return &Client{
 		httpClient: &http.Client{
-			Timeout: 25 * time.Second,
+			Timeout: timeout,
 		},
 		internalSecret: internalSecret,
 	}
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
 func (c *Client) SignRequest(req *http.Request, id ServiceIdentity) {
@@ -106,7 +121,7 @@ func (c *Client) Forward(w http.ResponseWriter, r *http.Request, targetURL strin
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"upstream service unavailable: %s"}`, err.Error()), http.StatusBadGateway)
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream service unavailable: %s", err.Error()))
 		return
 	}
 	defer resp.Body.Close()

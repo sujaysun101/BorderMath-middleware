@@ -22,3 +22,9 @@ cp .env.example .env
 go run ./cmd/gateway
 ```
 Gateway listens on `http://localhost:8080`.
+
+Run Python middleware utility tests (including `tools/rate_headers.py` standard HTTP rate-limit header formatting):
+
+```bash
+python3 -B -m unittest discover -s tests
+```
